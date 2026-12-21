@@ -1,0 +1,6 @@
+{
+  "name": "Tomato Ads Intelligence",
+  "description": "Causal incrementality workbench, Week-21 root-cause analysis, executive readout, and read-only AI SQL analyst for Tomato Boost restaurant ads.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

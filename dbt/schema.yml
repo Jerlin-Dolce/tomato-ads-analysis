@@ -1,0 +1,85 @@
+version: 2
+
+models:
+  - name: stg_cities
+    description: Standardized city master dimension with staggered Boost rollout cohort assignments.
+    columns:
+      - name: city_id
+        tests: [unique, not_null]
+      - name: city_name
+        tests: [unique, not_null]
+      - name: cohort
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['early_rollout', 'late_rollout']
+      - name: boost_launch_week
+        tests: [not_null]
+
+  - name: stg_restaurants
+    description: Restaurant catalog enriched with discovery_bucket classification for heterogeneity analysis.
+    columns:
+      - name: restaurant_id
+        tests: [unique, not_null]
+      - name: city_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_cities')
+              field: city_id
+      - name: segment
+        tests:
+          - accepted_values:
+              values: ['Independent', 'Chain']
+      - name: rating
+        tests: [not_null]
+
+  - name: stg_daily_restaurant
+    description: Grain = (date_id, restaurant_id). Cleaned funnel, GMV, Boost attribution, weather, and ops telemetry.
+    columns:
+      - name: date_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_calendar')
+              field: date_id
+      - name: restaurant_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_restaurants')
+              field: restaurant_id
+      - name: delivered_orders
+        description: Canonical order count excluding cancellations (total_orders - cancelled_orders).
+        tests: [not_null]
+      - name: gmv_net
+        description: Canonical GMV net of restaurant-funded discounts.
+        tests: [not_null]
+
+  - name: mart_city_weekly
+    description: Analytical weekly city roll-up powering DiD incrementality, Week-21 decomposition, and forecasts.
+    columns:
+      - name: city_id
+        tests: [not_null]
+      - name: week_num
+        tests: [not_null]
+      - name: marketplace_cvr
+        description: delivered_orders / app_sessions (expressed as percent).
+      - name: roas_7d_naive
+        description: 7-day click+view attributed GMV / ad_spend (Sales headline metric).
+      - name: roas_1d_click
+        description: 1-day click-only attributed GMV / ad_spend (canonical attribution default).
+
+  - name: mart_campaign_roas
+    description: Campaign-level efficiency and cannibalization risk mart.
+    columns:
+      - name: campaign_id
+        tests: [unique, not_null]
+      - name: restaurant_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_restaurants')
+              field: restaurant_id
+      - name: view_through_share
+        description: Percentage of 7d attributed orders driven solely by impressions without clicks.

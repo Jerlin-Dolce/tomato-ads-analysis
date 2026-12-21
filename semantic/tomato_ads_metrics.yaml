@@ -1,0 +1,274 @@
+version: 1
+name: tomato_ads_semantic_layer
+description: >
+  Canonical semantic layer for Tomato Boost restaurant advertising analytics.
+  Covers 9 cities over 26 weeks (182 days, 2026-01-05 to 2026-07-05) with a
+  staggered Boost ads rollout: 4 early-rollout cities (launched Week 7) vs
+  5 late-rollout control cities (launched Week 19, giving a clean 12-week DiD
+  window across Weeks 7-18 after 6 pre-treatment parallel-trends weeks 1-6).
+
+currency: INR (Indian Rupees)
+
+ambiguity_resolutions:
+  - metric: ROAS
+    spec_ambiguity: >
+      Sales leadership quotes 7-day click+view attributed GMV / ad spend without
+      disclosing the attribution window or organic baseline.
+    canonical_default: roas_1d_click (net delivered GMV from 1-day click-through / ad spend)
+    alternatives:
+      - name: roas_7d_naive
+        formula: SUM(attributed_gmv_7d) / SUM(ad_spend)
+        note: Inflated by repeat organic diners and view-through credit (~3.2x).
+      - name: roas_1d_click
+        formula: SUM(attributed_gmv_1d) / SUM(ad_spend)
+        note: Stricter last-click attribution (~2.0x), still ignores cannibalization.
+      - name: incremental_roas
+        formula: (DiD incremental orders * avg net AOV) / SUM(ad_spend)
+        note: Causal gold standard from staggered rollout (~1.18x overall).
+    ask_when_unspecified: true
+  - metric: Orders
+    spec_ambiguity: Unclear whether "orders" includes cancelled orders.
+    canonical_default: delivered_orders (total_orders - cancelled_orders)
+    alternatives:
+      - name: placed_orders
+        formula: SUM(total_orders)
+      - name: delivered_orders
+        formula: SUM(total_orders - cancelled_orders)
+  - metric: GMV
+    spec_ambiguity: Unclear whether GMV is gross item subtotal or net of restaurant discounts.
+    canonical_default: net_gmv (gmv_gross * (1 - avg_discount_pct / 100))
+    alternatives:
+      - name: gross_gmv
+        formula: SUM(gmv_gross)
+      - name: net_gmv
+        formula: SUM(gmv_net)
+  - metric: CTR
+    spec_ambiguity: Unclear whether denominator is ad impressions or app sessions.
+    canonical_default: ad_ctr (SUM(ad_clicks) / SUM(ad_impressions))
+  - metric: Conversion Rate
+    spec_ambiguity: Unclear whether "conversion rate" means marketplace CVR (orders / sessions) or ad CVR (ad orders / ad clicks).
+    canonical_default: Ask user to clarify between marketplace CVR and ad CVR when unspecified.
+    ask_when_unspecified: true
+
+entities:
+  - name: dim_cities
+    grain: One row per city (9 rows)
+    primary_key: city_id
+    columns:
+      city_id: INTEGER PRIMARY KEY
+      city_name: "TEXT (Bengaluru, Mumbai, Delhi NCR, Hyderabad, Pune, Chennai, Kolkata, Ahmedabad, Jaipur)"
+      region: "TEXT (South, West, North, East)"
+      tier: "TEXT (Tier 1, Tier 2)"
+      cohort: "TEXT ('early_rollout' = 4 cities launched Week 7; 'late_rollout' = 5 cities launched Week 19)"
+      boost_launch_week: "INTEGER (7 or 19)"
+      baseline_restaurants: INTEGER
+      population_millions: REAL
+
+  - name: dim_restaurants
+    grain: One row per restaurant (360 rows)
+    primary_key: restaurant_id
+    columns:
+      restaurant_id: INTEGER PRIMARY KEY
+      restaurant_name: TEXT
+      city_id: "INTEGER REFERENCES dim_cities(city_id)"
+      city_name: TEXT
+      cuisine: "TEXT (North Indian, South Indian, Biryani, Chinese, Fast Food, Pizza, Desserts, Healthy)"
+      segment: "TEXT ('Independent' or 'Chain')"
+      lifecycle_stage: "TEXT ('New' <= 6 mo, 'Growing' 6-24 mo, 'Established' > 24 mo)"
+      price_tier: "TEXT ('Budget', 'Mid', 'Premium')"
+      rating: "REAL (3.2 to 4.9)"
+      avg_order_value: REAL
+      is_boost_adopter: "INTEGER (0 or 1)"
+      discovery_bucket: "TEXT ('High-Discovery' = New/Growing Independent or rating < 4.2, 'Incumbent' = Established Chain or rating >= 4.4, 'Core' = other)"
+
+  - name: dim_calendar
+    grain: One row per calendar day (182 rows, Weeks 1 to 26)
+    primary_key: date_id
+    columns:
+      date_id: "TEXT PRIMARY KEY (YYYY-MM-DD)"
+      week_num: "INTEGER (1 to 26)"
+      day_of_week: "TEXT (Mon..Sun)"
+      is_weekend: "INTEGER (0 or 1)"
+      month_name: "TEXT (Jan..Jul)"
+      festival_name: "TEXT NULLABLE (e.g. Sankranti, Republic Day, Holi, IPL Opener, Eid, IPL Final)"
+      is_festival: "INTEGER (0 or 1)"
+
+  - name: dim_campaigns
+    grain: One row per Boost ad campaign
+    primary_key: campaign_id
+    columns:
+      campaign_id: INTEGER PRIMARY KEY
+      restaurant_id: "INTEGER REFERENCES dim_restaurants(restaurant_id)"
+      city_id: "INTEGER REFERENCES dim_cities(city_id)"
+      campaign_name: TEXT
+      objective: "TEXT ('Discovery', 'Order Volume', 'Peak Dinner', 'New Launch')"
+      daily_budget_inr: REAL
+      bid_cpc_inr: REAL
+      start_week: INTEGER
+      end_week: INTEGER
+      status: "TEXT ('Active', 'Paused', 'Completed')"
+
+  - name: fact_daily_restaurant
+    grain: One row per restaurant per day (65,520 rows)
+    primary_key: (date_id, restaurant_id)
+    columns:
+      date_id: "TEXT REFERENCES dim_calendar(date_id)"
+      week_num: "INTEGER (1 to 26)"
+      restaurant_id: "INTEGER REFERENCES dim_restaurants(restaurant_id)"
+      city_id: "INTEGER REFERENCES dim_cities(city_id)"
+      city_name: TEXT
+      is_boost_active_city: "INTEGER (1 if week_num >= city boost_launch_week else 0)"
+      rainfall_mm: REAL
+      is_rainy_day: "INTEGER (1 if rainfall_mm >= 10)"
+      app_sessions: INTEGER
+      total_orders: INTEGER
+      cancelled_orders: INTEGER
+      delivered_orders: INTEGER
+      gmv_gross: REAL
+      avg_discount_pct: REAL
+      gmv_net: REAL
+      ad_impressions: INTEGER
+      ad_clicks: INTEGER
+      ad_spend: REAL
+      attributed_orders_1d: INTEGER
+      attributed_orders_7d: INTEGER
+      attributed_gmv_1d: REAL
+      attributed_gmv_7d: REAL
+      view_through_orders: INTEGER
+      delivery_time_mins: REAL
+      rider_availability_pct: REAL
+      app_checkout_error_pct: REAL
+      stockout_rate_pct: REAL
+
+  - name: fact_ad_performance
+    grain: One row per active campaign per day
+    primary_key: (date_id, campaign_id)
+    columns:
+      date_id: TEXT
+      week_num: INTEGER
+      campaign_id: INTEGER
+      restaurant_id: INTEGER
+      city_id: INTEGER
+      impressions: INTEGER
+      clicks: INTEGER
+      spend: REAL
+      attributed_orders_1d: INTEGER
+      attributed_orders_7d: INTEGER
+      attributed_gmv_1d: REAL
+      attributed_gmv_7d: REAL
+      view_through_orders: INTEGER
+
+  - name: fact_budget_history
+    grain: One row per campaign per active week
+    primary_key: (week_num, campaign_id)
+    columns:
+      week_num: INTEGER
+      campaign_id: INTEGER
+      restaurant_id: INTEGER
+      city_id: INTEGER
+      weekly_budget_inr: REAL
+      actual_spend_inr: REAL
+      utilization_pct: REAL
+
+  - name: mart_city_weekly
+    grain: Pre-aggregated SQL view — one row per city per week (234 rows)
+    columns:
+      city_id, city_name, cohort, boost_launch_week, week_num, is_boost_active,
+      rainy_days, avg_rainfall_mm, festival_days, app_sessions, total_orders,
+      cancelled_orders, delivered_orders, gmv_gross, gmv_net, ad_impressions,
+      ad_clicks, ad_spend, attributed_orders_1d, attributed_orders_7d,
+      attributed_gmv_1d, attributed_gmv_7d, view_through_orders,
+      marketplace_cvr, aov_net, avg_delivery_time_mins, avg_checkout_error_pct,
+      avg_rider_availability_pct, ctr, ad_cvr_1d, roas_1d_click, roas_7d_naive
+
+  - name: mart_campaign_roas
+    grain: Pre-aggregated SQL view — one row per campaign
+    columns:
+      campaign_id, campaign_name, restaurant_id, restaurant_name, city_name,
+      cuisine, segment, lifecycle_stage, discovery_bucket, objective, rating,
+      daily_budget_inr, bid_cpc_inr, status, impressions, clicks, spend,
+      attributed_orders_1d, attributed_orders_7d, attributed_gmv_1d,
+      attributed_gmv_7d, view_through_orders, ctr, cpc, ad_cvr_1d,
+      roas_1d_click, roas_7d_naive, view_through_share, estimated_incremental_roas
+
+  - name: mart_restaurant_daily
+    grain: SQL view joining restaurant dims with daily performance
+
+metrics:
+  - name: gross_gmv
+    sql: "SUM(gmv_gross)"
+    unit: INR
+    description: Total gross item subtotal before restaurant discounts.
+  - name: net_gmv
+    sql: "SUM(gmv_net)"
+    unit: INR
+    description: GMV net of restaurant-funded discounts. Canonical default for revenue reporting.
+  - name: delivered_orders
+    sql: "SUM(delivered_orders)"
+    unit: count
+    description: Completed, non-cancelled orders (total_orders - cancelled_orders).
+  - name: cancellation_rate
+    sql: "100.0 * SUM(cancelled_orders) / NULLIF(SUM(total_orders), 0)"
+    unit: percent
+    description: Share of placed orders cancelled before delivery.
+  - name: ad_spend
+    sql: "SUM(ad_spend)"
+    unit: INR
+    description: Total Boost PPC spend charged to restaurants.
+  - name: ctr
+    sql: "100.0 * SUM(ad_clicks) / NULLIF(SUM(ad_impressions), 0)"
+    unit: percent
+    description: Click-through rate on Boost ad impressions.
+  - name: cpc
+    sql: "SUM(ad_spend) / NULLIF(SUM(ad_clicks), 0)"
+    unit: INR
+    description: Average cost per Boost ad click.
+  - name: marketplace_cvr
+    sql: "100.0 * SUM(delivered_orders) / NULLIF(SUM(app_sessions), 0)"
+    unit: percent
+    description: Platform-wide conversion rate from app sessions to delivered orders.
+  - name: ad_cvr_1d
+    sql: "100.0 * SUM(attributed_orders_1d) / NULLIF(SUM(ad_clicks), 0)"
+    unit: percent
+    description: 1-day click-attributed orders divided by ad clicks.
+  - name: aov_net
+    sql: "SUM(gmv_net) / NULLIF(SUM(delivered_orders), 0)"
+    unit: INR
+    description: Net average order value per delivered order.
+  - name: roas_7d_naive
+    sql: "SUM(attributed_gmv_7d) / NULLIF(SUM(ad_spend), 0)"
+    unit: ratio
+    description: Naive 7-day click+view attributed GMV divided by ad spend (Sales team headline metric, inflated by cannibalization).
+  - name: roas_1d_click
+    sql: "SUM(attributed_gmv_1d) / NULLIF(SUM(ad_spend), 0)"
+    unit: ratio
+    description: 1-day click-only attributed GMV divided by ad spend (stricter, still non-causal).
+  - name: view_through_share
+    sql: "100.0 * SUM(view_through_orders) / NULLIF(SUM(attributed_orders_7d), 0)"
+    unit: percent
+    description: Share of 7-day attributed orders that had no click (impressions only).
+  - name: budget_utilization
+    sql: "100.0 * SUM(actual_spend_inr) / NULLIF(SUM(weekly_budget_inr), 0)"
+    unit: percent
+    description: Fraction of allocated weekly Boost budget actually spent.
+
+safety_rules:
+  read_only: true
+  allowed_statements: ["SELECT", "WITH"]
+  forbidden_keywords:
+    - INSERT
+    - UPDATE
+    - DELETE
+    - DROP
+    - ALTER
+    - CREATE
+    - REPLACE
+    - TRUNCATE
+    - ATTACH
+    - DETACH
+    - PRAGMA
+    - VACUUM
+    - REINDEX
+    - GRANT
+    - REVOKE
+  max_rows_returned: 500
